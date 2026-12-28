@@ -7,7 +7,7 @@
 //   3. Glitch rejection on start bit (short LOW spike ignored)
 //   4. Framing error injection (LOW stop bit flagged)
 module uart_tb;
-    localparam CPB = 16; // faster simulation clock divider
+    localparam CPB = 64; // faster simulation clock divider
 
     logic       clk = 0;
     logic       reset = 1;
@@ -63,16 +63,17 @@ module uart_tb;
         repeat (4) @(posedge clk);
     endtask
 
-    task automatic drive_raw_frame(input logic [7:0] b, input logic stop_bit);
+    task automatic drive_raw_frame(input logic [7:0] b, input logic stop_bit, input int cycles=CPB);
+        @(negedge clk);
         inject_rx = 1;
         ext_rx    = 0; // start bit
-        repeat (CPB) @(posedge clk);
+        repeat (cycles) @(negedge clk);
         for (int i = 0; i < 8; i++) begin
             ext_rx = b[i];
-            repeat (CPB) @(posedge clk);
+            repeat (cycles) @(negedge clk);
         end
         ext_rx = stop_bit; // 1 = good, 0 = framing error!
-        repeat (CPB) @(posedge clk);
+        repeat (cycles) @(negedge clk);
         ext_rx    = 1;
         inject_rx = 0;
     endtask
@@ -109,6 +110,24 @@ module uart_tb;
         end
         #1;
         check("RX FIFO empty after drain", fifo_empty == 1'b1);
+
+        // Overflow must preserve the oldest 16 bytes.
+        for (int j=0; j<17; j++) send_byte(8'h80+j);
+        repeat (8) @(posedge clk);
+        check("Full after 17 writes", fifo_full && fifo_count==16);
+        for (int j=0; j<16; j++) begin
+            check("Overflow preserves order",fifo_out === (8'h80+j));
+            @(negedge clk); fifo_rd=1;
+            @(negedge clk); fifo_rd=0;
+        end
+        // External bit period is one clock shorter, then one clock longer.
+        for (int offset=-1; offset<=1; offset+=2) begin
+            drive_raw_frame(8'h96,1,CPB+offset);
+            repeat (2*CPB) @(posedge clk);
+            check("Bit-period mismatch",fifo_count==1 && fifo_out===8'h96);
+            @(negedge clk); fifo_rd=1;
+            @(negedge clk); fifo_rd=0;
+        end
 
         // 3. Start-bit glitch rejection (short LOW pulse)
         inject_rx = 1;
